@@ -61,12 +61,12 @@ torch.save(model.state_dict(), "lstm_model.pth")
 python visualize.py
 This displays a plot of the past sequence, prediction, and ground truth at a specific time.
 
-4. Run animated multi-step forecast
+## 4. Run animated multi-step forecast
 
 python anim_visualize.py
 This further forecasts 10 future steps, updates the input sequence recursively, and animates predictions vs. actual values every 0.5 seconds.
 
-🔧 Extending the Project
+# 🔧 Extending the Project
 Add validation split & early stopping: track validation loss to avoid overfitting.
 
 Improve forecasting:
