@@ -34,24 +34,29 @@ Install via:
 pip install torch torchvision numpy matplotlib
 ```
 
-🧪 Getting Started
-1. Generate or load synthetic data
+# 🧪 Getting Started
+## 1. Generate or load synthetic data
 
-# In training script
+In training script
+`
 if os.path.exists("temperature_data.npy"):
     data = np.load("temperature_data.npy")
 else:
     data = generate_synthetic_temp(...)
     np.save("temperature_data.npy", data)
-    
-2. Train the model
+`
 
-# train/train.py
+## 2. Train the model
+train/train.py
+`
 python train.py --epochs 10 --seq_length 60
-# After training
+`
+After training
+`
 torch.save(model.state_dict(), "lstm_model.pth")
+`
 
-3. Run static visualization (one-step forecast)
+## 3. Run static visualization (one-step forecast)
 
 python visualize.py
 This displays a plot of the past sequence, prediction, and ground truth at a specific time.
