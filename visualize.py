@@ -1,62 +1,91 @@
+import json
 import matplotlib.pyplot as plt
-import torch
-import torch.nn as nn
-from torch.utils.data import DataLoader, Dataset
+import matplotlib.animation as animation
 import numpy as np
-import matplotlib.pyplot as plt
+import torch
+import pandas as pd
 
-from data_prep import TempDataset
-from training import train, TempLSTM
+from main import LSTMForecastMulti  # from the file above
 
+# 1) load stats & config
+with open("norm_stats.json", "r") as f:
+    stats = json.load(f)
+mean = stats["mean"]; std = stats["std"]
+WINDOW  = stats["window"]
+HORIZON = stats["horizon"]
+
+# 2) load & preprocess (Kelvin -> °C)
+df = pd.read_csv("temperature.csv", parse_dates=["Date"], dayfirst=True)
+df.set_index("Date", inplace=True)
+v_rawK = df["Vancouver"].dropna().astype(np.float32)
+v_c = v_rawK - 273.15
+full_idx = pd.date_range(v_c.index.min(), v_c.index.max(), freq="H")
+v_c = v_c.reindex(full_idx).ffill().values.astype(np.float32)
+
+# 3) normalize using TRAIN stats
+normed = (v_c - mean) / std
+
+# 4) choose a test slice and get one-shot forecast
+test_start = int(0.8 * len(normed))
+test_norm  = normed[test_start:]
+test_raw   = v_c[test_start:]
+
+start_idx = 100  # within the test split
+hist_norm = test_norm[start_idx : start_idx + WINDOW]            # input window (normalized)
+gt_raw    = test_raw[start_idx + WINDOW : start_idx + WINDOW + HORIZON]  # ground truth (raw °C)
+
+# 5) load model and predict the full horizon once
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print("Using device:", device)
-assert torch.cuda.is_available(), "CUDA not available!"
-
-data = np.load("temperature_data.npy")
-
-# Normalize
-data = (data - np.mean(data)) / np.std(data)
-
-seq_length = 60  # 5 mins history
-test_data = data[int(0.8 * len(data)):]
-test_dataset = TempDataset(test_data, seq_length)
-
-start_idx = 100
-input_seq = torch.tensor(test_data[start_idx : start_idx + seq_length], dtype=torch.float32)
-target_value = torch.tensor(test_data[start_idx + seq_length], dtype=torch.float32)
-
-input_tensor = torch.tensor(input_seq, dtype=torch.float32).unsqueeze(0).unsqueeze(-1).to(device)
-
-
-# Predict
-model = TempLSTM().to(device)
-criterion = nn.MSELoss()
-optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-model.load_state_dict(torch.load("lstm_model.pth"))
-model.to(device)
+model  = LSTMForecastMulti(input_size=1, hidden_size=64, num_layers=1, horizon=HORIZON).to(device)
+model.load_state_dict(torch.load("lstm_multi.pth", map_location=device))
 model.eval()
+
+x_inp = torch.from_numpy(hist_norm.astype(np.float32)).view(1, WINDOW, 1).to(device)
 with torch.no_grad():
-    predicted = model(input_tensor).cpu().item()
+    pred_norm = model(x_inp).cpu().numpy().reshape(-1)  # shape [HORIZON]
+pred_raw = pred_norm * std + mean
 
-# Plot the sequence used for prediction
-x_axis = np.arange(len(input_seq) + 1)  # includes predicted point
+# 6) animation setup (reveal the precomputed forecast progressively)
+fig, ax = plt.subplots(figsize=(12, 5))
+line_hist,   = ax.plot(np.arange(WINDOW), test_raw[start_idx:start_idx+WINDOW],
+                       label="History (Actual)", color="gray")
+line_actual, = ax.plot([], [], label="Future (Actual)", color="blue")
+line_pred,   = ax.plot([], [], label="Future (Predicted)", color="orange", linestyle="--")
+sc_pred      = ax.scatter([], [], color="red",   marker="x", s=80, label="Pred")
+sc_truth     = ax.scatter([], [], color="green", marker="o", s=80, label="Truth")
 
-# Extend the input sequence with the predicted point for plotting
-predicted_series = list(input_seq) + [predicted]
-actual_series = list(input_seq) + [target_value]
+ax.set_xlim(0, WINDOW + HORIZON)
+ax.set_ylim(min(v_c) - 2, max(v_c) + 2)
+ax.set_xlabel("Timestep (relative)")
+ax.set_ylabel("Temperature (°C)")
+ax.set_title("LSTM One-shot 20-step Forecast")
+ax.grid(True); ax.legend()
 
-plt.figure(figsize=(12, 5))
-plt.plot(x_axis, actual_series, label="Actual", color="blue")
-plt.plot(x_axis, predicted_series, label="Predicted", color="orange", linestyle="--")
+def init():
+    line_actual.set_data([], [])
+    line_pred.set_data([], [])
+    sc_pred.set_offsets(np.empty((0,2)))
+    sc_truth.set_offsets(np.empty((0,2)))
+    return line_actual, line_pred, sc_pred, sc_truth
 
-# Mark the prediction point
-plt.scatter(len(input_seq), predicted, color="red", marker="x", s=100, label="Prediction")
-plt.scatter(len(input_seq), target_value, color="green", marker="o", s=100, label="Ground Truth")
+def update(frame):
+    # x-axis indices for the future part
+    fx = np.arange(WINDOW, WINDOW + frame + 1)
+    # up to 'frame' inclusive
+    fa = gt_raw[:frame+1]
+    fp = pred_raw[:frame+1]
 
-plt.title("Temperature Prediction at Specific Time")
-plt.xlabel("Timestep (relative)")
-plt.ylabel("Normalized Temperature")
-plt.legend()
-plt.grid(True)
+    line_actual.set_data(fx, fa)
+    line_pred.set_data(fx, fp)
+
+    if frame >= 0:
+        sc_pred.set_offsets([[WINDOW + frame, fp[-1]]])
+        sc_truth.set_offsets([[WINDOW + frame, fa[-1]]])
+
+    return line_actual, line_pred, sc_pred, sc_truth
+
+ani = animation.FuncAnimation(fig, update, frames=HORIZON-1,
+                              init_func=init, interval=500, blit=False, repeat=False)
+
 plt.tight_layout()
 plt.show()
